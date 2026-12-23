@@ -86,6 +86,36 @@ DEFAULTS = {
 API = "https://api.github.com"
 ETAG_KEEP_S = 2 * 3600  # longer than REPO_CACHE_S, so every list that is still polled keeps its ETag
 
+# The cached lists keep only the fields queued_jobs() reads (t-f74b11, the state-size half): a full
+# runs list is about 30 runs x 5-8 KB, almost all of it head_commit, repository and the URLs. A field
+# that queued_jobs() starts to read must be added here, or it reads as missing (test_minter_slim.py).
+RUN_FIELDS = ("id", "path", "event")
+JOB_FIELDS = ("id", "status", "labels", "name", "created_at")
+
+
+def slim_runs(data):
+    runs = []
+    for r in (data or {}).get("workflow_runs", []):
+        x = {k: r[k] for k in RUN_FIELDS if k in r}
+        x["head_repository"] = {"full_name": (r.get("head_repository") or {}).get("full_name")}
+        x["actor"] = {"login": (r.get("actor") or {}).get("login")}
+        runs.append(x)
+    return {"workflow_runs": runs}
+
+
+def slim_jobs(data):
+    return {"jobs": [{k: j[k] for k in JOB_FIELDS if k in j} for j in (data or {}).get("jobs", [])]}
+
+
+def slim_for(path):
+    """The reducer for a cached path, or None (kept whole)."""
+    base = path.split("?", 1)[0]
+    if base.endswith("/jobs"):
+        return slim_jobs
+    if base.endswith("/actions/runs"):
+        return slim_runs
+    return None
+
 
 def conf():
     c = dict(DEFAULTS)
@@ -112,6 +142,11 @@ class GitHub:
                      if now - e.setdefault("used", now) > ETAG_KEEP_S]:
             del state["etags"][path]
         self.etags = state["etags"]
+        # Entries cached before slim_for() existed shrink on the first tick; slimming is idempotent.
+        for path, e in self.etags.items():
+            f = slim_for(path)
+            if f and isinstance(e, dict) and "data" in e:
+                e["data"] = f(e["data"])
         # API budget: times of billable calls (a 304 on a conditional request is free), and the
         # shared token's X-RateLimit-Remaining/Reset as of the last response.
         self.api = state.setdefault("api", {"calls": [], "remaining": None, "reset": 0})
@@ -137,6 +172,9 @@ class GitHub:
                 self._note(r.headers, True)
                 body = r.read()
                 data = json.loads(body) if body else None
+                f = slim_for(path) if cache else None
+                if f:
+                    data = f(data)  # the same shape fresh or from the cache
                 if cache and r.headers.get("ETag"):
                     self.etags[path] = {"etag": r.headers["ETag"], "data": data, "used": time.time()}
                 return data
