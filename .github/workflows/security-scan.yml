@@ -11,6 +11,10 @@
 # continue-on-error so findings surface without blocking merges. Drop that per-scanner
 # once its findings reach zero.
 #
+# Advisory is about FINDINGS only. A scan that did not take place is red: each scan step sets `ran=1` as
+# its last act, and "The scan ran" fails the job without it. Before, a failed download, a crashed tool or a
+# failed install ended green, and Semgrep even wrote "no SAST findings" after a crash.
+#
 # Corrected while lifting: the copied header used to claim "runs on ubuntu-latest so it
 # works on EVERY repo" while the code said [self-hosted, linux] in 52 repos. The runner
 # is now an INPUT, so callers without a self-hosted runner can honestly pass
@@ -56,25 +60,34 @@ jobs:
           V=8.30.1
           B="https://github.com/gitleaks/gitleaks/releases/download/v${V}"
           # Checksum-verified: a shared workflow must not execute whatever a download returns.
-          if ! curl -sSL -o /tmp/gl.tgz "${B}/gitleaks_${V}_linux_x64.tar.gz" \
-             || ! curl -sSL "${B}/gitleaks_${V}_checksums.txt" | grep " gitleaks_${V}_linux_x64.tar.gz$" \
+          if ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 -o /tmp/gl.tgz "${B}/gitleaks_${V}_linux_x64.tar.gz" \
+             || ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 "${B}/gitleaks_${V}_checksums.txt" | grep " gitleaks_${V}_linux_x64.tar.gz$" \
                   | sed 's#  .*# /tmp/gl.tgz#' | sha256sum -c - >/dev/null \
              || ! tar -xzf /tmp/gl.tgz -C /tmp gitleaks; then
-            echo '_gitleaks download or checksum failed_' >> "$GITHUB_STEP_SUMMARY"; exit 0
+            echo '_gitleaks download or checksum failed_' >> "$GITHUB_STEP_SUMMARY"; exit 1
           fi
+          rm -f /tmp/gitleaks.json     # a runner that lives on may hold the report of another repo
           if /tmp/gitleaks detect --source . --no-banner --redact --report-format json --report-path /tmp/gitleaks.json 2>/tmp/gl.log; then
             echo '✅ no leaks found' >> "$GITHUB_STEP_SUMMARY"
           else
-            n=$(python3 -c "import json;print(len(json.load(open('/tmp/gitleaks.json'))))" 2>/dev/null || echo '?')
+            if ! n=$(python3 -c "import json;print(len(json.load(open('/tmp/gitleaks.json'))))" 2>/dev/null); then
+              echo '_gitleaks crashed, nothing was scanned_' >> "$GITHUB_STEP_SUMMARY"; tail -5 /tmp/gl.log; exit 1
+            fi
             echo "⚠️ **$n potential secret(s)** — see the gitleaks artifact" >> "$GITHUB_STEP_SUMMARY"
             echo report=1 >> "$GITHUB_OUTPUT"
           fi
+          echo ran=1 >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true   # artifact quota must not fail the job
         # Only when there is something to read (findings, a tool error, or a crashed step): a clean
         # report is empty, and every artifact counts against the org's Actions storage quota.
         if: always() && (steps.scan.outputs.report == '1' || steps.scan.outcome == 'failure')
         with: { name: gitleaks-report, path: /tmp/gitleaks.json, if-no-files-found: ignore, retention-days: 3 }
+      - name: The scan ran
+        if: "!cancelled() && steps.scan.outputs.ran != '1'"
+        run: |
+          echo '::error::the scanner did not run to its end, so this job says nothing about the code'
+          exit 1
 
   deps:
     name: Dependency CVEs (OSV-Scanner)
@@ -88,13 +101,14 @@ jobs:
           echo '## 📦 OSV-Scanner (dependency CVEs)' >> "$GITHUB_STEP_SUMMARY"
           V=2.6.0
           B="https://github.com/google/osv-scanner/releases/download/v${V}"
-          if ! curl -sSL -o /tmp/osv "${B}/osv-scanner_linux_amd64" \
-             || ! curl -sSL "${B}/osv-scanner_SHA256SUMS" | grep " osv-scanner_linux_amd64$" \
+          if ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 -o /tmp/osv "${B}/osv-scanner_linux_amd64" \
+             || ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 "${B}/osv-scanner_SHA256SUMS" | grep " osv-scanner_linux_amd64$" \
                   | sed 's#  .*# /tmp/osv#' | sha256sum -c - >/dev/null \
              || ! chmod +x /tmp/osv; then
             echo '_osv-scanner download or checksum failed_' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            exit 1
           fi
+          rm -f /tmp/osv.txt
           # v2 CLI: `scan source` replaces the bare `scan`; --recursive/--format/--output unchanged.
           # Exit codes (measured with 2.6.0): 0 clean, 1 vulnerabilities found, 128 no package
           # sources in the tree (nothing to scan - not a finding), anything else = tool error.
@@ -113,14 +127,20 @@ jobs:
                  } >> "$GITHUB_STEP_SUMMARY" ;;
             128) echo '_no dependency manifests or lockfiles found - nothing to scan_' >> "$GITHUB_STEP_SUMMARY" ;;
             *)   echo report=1 >> "$GITHUB_OUTPUT"
-                 echo "_osv-scanner failed (exit ${rc}) - see the artifact_" >> "$GITHUB_STEP_SUMMARY" ;;
+                 echo "_osv-scanner failed (exit ${rc}) - see the artifact_" >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
           esac
+          echo ran=1 >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true   # artifact quota must not fail the job
         # Only when there is something to read (findings, a tool error, or a crashed step): a clean
         # report is empty, and every artifact counts against the org's Actions storage quota.
         if: always() && (steps.scan.outputs.report == '1' || steps.scan.outcome == 'failure')
         with: { name: osv-report, path: /tmp/osv.txt, if-no-files-found: ignore, retention-days: 3 }
+      - name: The scan ran
+        if: "!cancelled() && steps.scan.outputs.ran != '1'"
+        run: |
+          echo '::error::the scanner did not run to its end, so this job says nothing about the code'
+          exit 1
 
   sast:
     name: SAST (Semgrep)
@@ -138,13 +158,17 @@ jobs:
           if semgrep --version 2>/dev/null | grep -qx '1.177.0'; then
             echo 'semgrep 1.177.0 preinstalled, skipping pip install'
           else
-            python3 -m pip install --quiet --disable-pip-version-check 'semgrep==1.177.0' || { echo '_semgrep install failed_' >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+            python3 -m pip install --quiet --disable-pip-version-check 'semgrep==1.177.0' || { echo '_semgrep install failed_' >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           fi
-          semgrep scan --config=auto --quiet --json --output=/tmp/semgrep.json . 2>/tmp/sg.log || true
-          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || echo '_semgrep parse failed_' >> "$GITHUB_STEP_SUMMARY"
+          rm -f /tmp/semgrep.json
+          rc=0; semgrep scan --config=auto --quiet --json --output=/tmp/semgrep.json . 2>/tmp/sg.log || rc=$?
+          # 2 and up = fatal (rules not fetched, crash), also when a report with no results was written
+          if [ "$rc" -ge 2 ]; then
+            echo "_semgrep failed (exit ${rc}), nothing was scanned_" >> "$GITHUB_STEP_SUMMARY"; tail -5 /tmp/sg.log; exit 1
+          fi
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || { echo '_semgrep crashed, nothing was scanned_' >> "$GITHUB_STEP_SUMMARY"; tail -5 /tmp/sg.log; exit 1; }
           import json, collections, os
-          try: r = json.load(open('/tmp/semgrep.json')).get('results', [])
-          except Exception: r = []
+          r = json.load(open('/tmp/semgrep.json'))['results']      # no report = the scan crashed: this fails
           sev = collections.Counter(x.get('extra', {}).get('severity', 'INFO') for x in r)
           if not r:
               print('✅ no SAST findings')
@@ -156,12 +180,18 @@ jobs:
                   print(f"{x.get('path','?')}:{x.get('start',{}).get('line','?')}  {x.get('check_id','')}")
               print('```\n</details>')
           PY
+          echo ran=1 >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true   # artifact quota must not fail the job
         # Only when there is something to read (findings, a tool error, or a crashed step): a clean
         # report is empty, and every artifact counts against the org's Actions storage quota.
         if: always() && (steps.scan.outputs.report == '1' || steps.scan.outcome == 'failure')
         with: { name: semgrep-report, path: /tmp/semgrep.json, if-no-files-found: ignore, retention-days: 3 }
+      - name: The scan ran
+        if: "!cancelled() && steps.scan.outputs.ran != '1'"
+        run: |
+          echo '::error::the scanner did not run to its end, so this job says nothing about the code'
+          exit 1
 
   go-security:
     name: Go security (govulncheck + gosec)
@@ -174,6 +204,7 @@ jobs:
       - uses: workcollection/fleet-actions/.github/actions/setup-go@b00787281ecb12da0b9b65fd8379c75c35e59db8 # self-ref: main after #6, composites unchanged by the release commit
         if: hashFiles('**/go.mod') != ''
       - name: Install + run govulncheck & gosec
+        id: scan
         if: hashFiles('**/go.mod') != ''
         continue-on-error: true
         run: |
@@ -183,7 +214,11 @@ jobs:
           GB="$(go env GOPATH)/bin"
           echo '## 🐹 Go security' >> "$GITHUB_STEP_SUMMARY"
           echo '### govulncheck' >> "$GITHUB_STEP_SUMMARY"
-          if "$GB/govulncheck" ./... > /tmp/govuln.txt 2>&1; then
+          rc=0; "$GB/govulncheck" ./... > /tmp/govuln.txt 2>&1 || rc=$?      # 0 clean, 3 findings, anything else = tool error
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+            echo "_govulncheck failed (exit ${rc})_" >> "$GITHUB_STEP_SUMMARY"; tail -5 /tmp/govuln.txt; exit 1
+          fi
+          if [ "$rc" -eq 0 ]; then
             echo '✅ no known vulnerabilities' >> "$GITHUB_STEP_SUMMARY"
           else
             # tee: the findings also go to the job log, so `gh run view --log` shows them (t-e01dce)
@@ -191,6 +226,14 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E 'Vulnerability #|More info' /tmp/govuln.txt | head -60 | tee -a "$GITHUB_STEP_SUMMARY" || true; echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
           echo '### gosec' >> "$GITHUB_STEP_SUMMARY"
-          "$GB/gosec" -quiet -fmt=text -out=/tmp/gosec.txt ./... || true
+          rc=0; : > /tmp/gosec.txt
+          "$GB/gosec" -quiet -fmt=text -out=/tmp/gosec.txt ./... || rc=$?
           echo '== gosec HIGH/MEDIUM findings =='
           echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E 'Severity: (HIGH|MEDIUM)|Issues :' /tmp/gosec.txt | head -60 | tee -a "$GITHUB_STEP_SUMMARY" || true; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -le 1 ] || { echo "_gosec failed (exit ${rc})_" >> "$GITHUB_STEP_SUMMARY"; exit 1; }     # 1 = findings
+          echo ran=1 >> "$GITHUB_OUTPUT"
+      - name: The scan ran
+        if: "!cancelled() && steps.scan.outputs.ran != '1' && hashFiles('**/go.mod') != ''"
+        run: |
+          echo '::error::the scanner did not run to its end, so this job says nothing about the code'
+          exit 1

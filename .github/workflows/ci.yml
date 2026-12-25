@@ -251,3 +251,10 @@ jobs:
           echo "gate5: signed=${{ needs.sign-gate5.outputs.signed }} gate=${{ needs.sign-gate5.outputs.gate }}"
           [ "${{ needs.sign-gate0.outputs.signed }}" = false ] && [ "${{ needs.sign-gate0.outputs.gate }}" = 0 ] && [ "${{ needs.sign-gate0.outputs.artifact }}" = catboy-sign-fixture-signed ]
           [ "${{ needs.sign-gate5.outputs.signed }}" = false ] && [ "${{ needs.sign-gate5.outputs.gate }}" = 5 ]
+  # The scan itself runs here too: its findings are advisory, a scan that did not take place is red.
+  security-scan-self:
+    name: security-scan on this repo
+    uses: ./.github/workflows/security-scan.yml
+    permissions:
+      contents: read
+    with: { runs-on: ubuntu-latest }
