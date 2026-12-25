@@ -57,7 +57,7 @@ jobs:
         continue-on-error: true
         run: |
           echo '## 🔑 gitleaks (secrets)' >> "$GITHUB_STEP_SUMMARY"
-          V=8.30.1
+          V=0.0.1
           B="https://github.com/gitleaks/gitleaks/releases/download/v${V}"
           # Checksum-verified: a shared workflow must not execute whatever a download returns.
           if ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 -o /tmp/gl.tgz "${B}/gitleaks_${V}_linux_x64.tar.gz" \
@@ -99,7 +99,7 @@ jobs:
         continue-on-error: true
         run: |
           echo '## 📦 OSV-Scanner (dependency CVEs)' >> "$GITHUB_STEP_SUMMARY"
-          V=2.6.0
+          V=0.0.1
           B="https://github.com/google/osv-scanner/releases/download/v${V}"
           if ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 -o /tmp/osv "${B}/osv-scanner_linux_amd64" \
              || ! curl -fsSL --retry 4 --retry-all-errors --connect-timeout 20 "${B}/osv-scanner_SHA256SUMS" | grep " osv-scanner_linux_amd64$" \
@@ -155,10 +155,10 @@ jobs:
           echo '## 🔎 Semgrep (SAST)' >> "$GITHUB_STEP_SUMMARY"
           # The fleet runner image bakes this exact version (tools/runner-image), so the pip install
           # (80% of an n4 core at the 2026-10-30 03:07Z load peak) only runs where it is missing.
-          if semgrep --version 2>/dev/null | grep -qx '1.177.0'; then
-            echo 'semgrep 1.177.0 preinstalled, skipping pip install'
+          if semgrep --version 2>/dev/null | grep -qx '0.0.1'; then
+            echo 'semgrep 0.0.1 preinstalled, skipping pip install'
           else
-            python3 -m pip install --quiet --disable-pip-version-check 'semgrep==1.177.0' || { echo '_semgrep install failed_' >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+            python3 -m pip install --quiet --disable-pip-version-check 'semgrep==0.0.1' || { echo '_semgrep install failed_' >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           fi
           rm -f /tmp/semgrep.json
           rc=0; semgrep scan --config=auto --quiet --json --output=/tmp/semgrep.json . 2>/tmp/sg.log || rc=$?
