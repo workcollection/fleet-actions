@@ -84,6 +84,7 @@ DEFAULTS = {
     "SLOW_TICK_S": "300",
 }
 API = "https://api.github.com"
+ETAG_KEEP_S = 2 * 3600  # longer than REPO_CACHE_S, so every list that is still polled keeps its ETag
 
 
 def conf():
@@ -104,7 +105,13 @@ def log(msg):
 class GitHub:
     def __init__(self, token, state):
         self.token = token
-        self.etags = state.setdefault("etags", {})
+        # A finished run's lists are never asked for again. Without this limit the state file
+        # grew to 25 MB and was rewritten on every tick.
+        now = time.time()
+        for path in [p for p, e in state.setdefault("etags", {}).items()
+                     if now - e.setdefault("used", now) > ETAG_KEEP_S]:
+            del state["etags"][path]
+        self.etags = state["etags"]
         # API budget: times of billable calls (a 304 on a conditional request is free), and the
         # shared token's X-RateLimit-Remaining/Reset as of the last response.
         self.api = state.setdefault("api", {"calls": [], "remaining": None, "reset": 0})
@@ -123,6 +130,7 @@ class GitHub:
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         cached = self.etags.get(path) if cache else None
         if cached:
+            cached["used"] = time.time()
             req.add_header("If-None-Match", cached["etag"])
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -130,7 +138,7 @@ class GitHub:
                 body = r.read()
                 data = json.loads(body) if body else None
                 if cache and r.headers.get("ETag"):
-                    self.etags[path] = {"etag": r.headers["ETag"], "data": data}
+                    self.etags[path] = {"etag": r.headers["ETag"], "data": data, "used": time.time()}
                 return data
         except urllib.error.HTTPError as e:
             self._note(e.headers, e.code != 304)
