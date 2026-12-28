@@ -9,7 +9,8 @@ Commands:
   start   Read KEY=VALUE lines on stdin (REPO, NAME, RUNNER_TOKEN). Check the
           caps, then start one ephemeral runner container. Exit codes:
           0 started, 10 concurrency cap, 11 load too high, 12 disk too low,
-          2 bad input, 1 docker failure.
+          13 GitHub refuses the runner version of IMAGE, 2 bad input,
+          1 docker failure.
   status  Print a JSON list of the managed containers.
   reap    Enforce the job timeout, the disk budget and the idle limit. Run it
           from a timer.
@@ -64,6 +65,9 @@ DEFAULTS = {
     "DRAIN": "",               # 1 = advertise 0 free slots (running jobs finish)
     "MEM_RESERVE_GB": "2",     # kept free for the host itself when counting memory slots
     "BACKUP_WINDOW": "",       # "HH:MM-HH:MM[,HH:MM-HH:MM…]" (vzdump, host backup); inside one: 0 free slots
+    # Start nothing for this many hours after GitHub refused the runner version in IMAGE (then one new try). 0 = off.
+    # A new IMAGE digest clears the stop at once.
+    "REFUSED_HOURS": "24",
     "BACKUP_WINDOW_TZ": "",    # IANA zone the windows are in (e.g. UTC); empty = this host's local time
 }
 PREFIX = "pn-"
@@ -154,6 +158,28 @@ def registered(name):
     return "Listening for Jobs" in out or "Running job:" in out
 
 
+# The runner's own error line, matched whole: a job name in the log can never look like it.
+REFUSED_RE = re.compile(r"An error occurred: (Runner version v?[\d.]+ is deprecated and cannot receive messages)\.?\s*")
+
+
+def refused(c):
+    """GitHub's refusal of the runner version in IMAGE within REFUSED_HOURS, or "". The containers run with --rm, so
+    the text is only in the journal. An unreadable journal is logged and does not stop the pool."""
+    hours = float(c["REFUSED_HOURS"])
+    if hours <= 0:
+        return ""
+    try:
+        r = subprocess.run(["journalctl", f"IMAGE_NAME={c['IMAGE']}", "PRIORITY=3", "--since", f"-{int(hours * 60)}min",
+                            "-o", "cat", "-n", "200", "--no-pager"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"pn-agent: cannot check for a refused runner version: {type(e).__name__}", file=sys.stderr)
+        return ""
+    if r.returncode != 0 and r.stderr.strip():
+        print(f"pn-agent: cannot check for a refused runner version: {r.stderr.strip()[:200]}", file=sys.stderr)
+    hits = [m[1] for m in map(REFUSED_RE.fullmatch, r.stdout.splitlines()) if m]
+    return hits[-1] if hits else ""
+
+
 def start_gate(c, running):
     """(allow, why) for one more runner. GATE_POLICY=psi asks the shared n4 rule; if that module cannot be loaded or
     fails, the load rule decides and the log says so (never a silent open gate)."""
@@ -225,6 +251,10 @@ def cmd_start(c):
     if not re.fullmatch(rf"{re.escape(owner)}/[A-Za-z0-9._-]+", repo) or not token:
         log("start: bad input (REPO or RUNNER_TOKEN missing or invalid)")
         return 2
+    why = refused(c)
+    if why:
+        log(f"start {repo}: GitHub refuses this image: {why}. Set a newer IMAGE in {CONF_FILE}")
+        return 13
     live = [r for r in managed() if r["state"] in ("running", "created", "restarting")]
     if len(live) >= int(c["MAX_JOBS"]):
         log(f"start {repo}: cap reached ({len(live)}/{c['MAX_JOBS']})")
@@ -386,10 +416,13 @@ def cmd_status(c):
         cap = capacity(c, len(live), allow, why)
     except Exception as e:  # noqa: BLE001  the capacity report must never break `status` for pn-minter
         cap = {"error": f"{type(e).__name__}: {e}", "slots_free": 0}
+    refused_why = refused(c)
+    if refused_why:
+        cap = dict(cap, slots_free=0, admit=0, stops=cap.get("stops", []) + [f"refused by GitHub: {refused_why}"])
     print(json.dumps({"load1": load1(), "disk_free_gb": round(disk_free_gb(), 1),
                       "max_jobs": int(c["MAX_JOBS"]), "containers": rows,
                       "gate": {"policy": c.get("GATE_POLICY", "load"), "allow": allow, "why": why},
-                      "capacity": cap}))
+                      "capacity": cap, "refused": refused_why}))
     return 0
 
 
