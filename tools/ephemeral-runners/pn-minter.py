@@ -10,7 +10,8 @@ It runs where the GitHub token lives (env GH_TOKEN). On every tick it:
   4. every SWEEP_S, deletes offline pn-* registrations that no container
      backs (a runner killed before it took a job never deregisters itself);
   5. pages through notify when an eligible job has been queued longer than
-     ALERT_MIN, or when the agent cannot be reached;
+     ALERT_MIN, when the agent cannot be reached, or once a day while
+     GitHub refuses the runner version (no token is minted then);
   6. writes one JSON line per tick (each host's capacity, the queue, the
      placement a multi-host router would choose, what it started, the API
      budget) and a heartbeat file (runner router phase 1a).
@@ -331,9 +332,9 @@ def age_min(iso):
     return (time.time() - t) / 60
 
 
-def notify(c, state, key, text):
+def notify(c, state, key, text, repeat_min=None):
     last = state.setdefault("alerts", {}).get(key, 0)
-    if time.time() - last < int(c["ALERT_REPEAT_MIN"]) * 60:
+    if time.time() - last < int(repeat_min or c["ALERT_REPEAT_MIN"]) * 60:
         return
     state["alerts"][key] = time.time()
     log(f"ALERT {text}")
@@ -421,6 +422,15 @@ def main():
     if tick:
         state["full_tick"] = now
 
+    # Every new runner would fail the same way and leave a dead registration: mint nothing until IMAGE changes.
+    refused = status.get("refused") or ""
+    if refused:
+        rec["refused"] = refused
+        notify(c, state, "refused", f"pn-minter: GitHub refuses the runner image: {refused}. No runner is started "
+               f"until the agent's IMAGE points to a newer version.", repeat_min=1440)
+    elif state.get("alerts", {}).pop("refused", None):
+        log("the runner version is no longer refused; starting runners again")
+
     live = [x for x in status["containers"] if x["state"] == "running"]
     idle = {}
     for x in live:
@@ -443,7 +453,7 @@ def main():
 
     if mode == "--check":
         print(f"host load1={status['load1']} disk_free={status['disk_free_gb']} GB "
-              f"containers={len(live)}/{status['max_jobs']}")
+              f"containers={len(live)}/{status['max_jobs']}" + (f" REFUSED: {refused}" if refused else ""))
         for x in live:
             print(f"  container {x['name']} repo={x['repo']} age={x['age_min']} min "
                   f"{'RUNNING JOB' if x['job'] else 'idle'} rw={x['size_rw'] / 1e9:.2f} GB")
@@ -475,6 +485,7 @@ def main():
     gate = status.get("gate") or {}
     gate_open = len(live) < status["max_jobs"] and (gate["allow"] if "allow" in gate
                                                     else status["load1"] < float(c["LOAD_MAX"]))
+    gate_open = gate_open and not refused     # already alerted above; not a stall
     hist = [h for h in state.get("gate_hist", []) if now - h[0] <= int(c["ALERT_MIN"]) * 60]
     hist.append([now, gate_open])
     state["gate_hist"] = hist
@@ -494,7 +505,7 @@ def main():
     rec["queued"] = {"eligible": len(eligible), "need": len(need), "skipped": len(jobs) - len(eligible)}
     rec["placement"] = place(hs, views, need)
     rec["started"] = []
-    slots = status["max_jobs"] - len(live)
+    slots = 0 if refused else status["max_jobs"] - len(live)
     started = 0
     for j in need[:max(slots, 0)]:
         if mode == "--dry-run":

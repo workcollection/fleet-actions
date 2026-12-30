@@ -27,6 +27,21 @@ The account token never reaches the docker host. The docker host only sees regis
 | `pull_request` runs from forks are not served | minter | always |
 | Jobs that need a docker daemon are skipped | minter `EXCLUDE_WORKFLOWS` | per site |
 | Page only on a true stall: jobs over `ALERT_MIN` while the gate (free slot and load below `LOAD_MAX`) was open for `STALL_SHARE` of that time | minter | 30 min, 8, 0.5 |
+| Start nothing for this long after GitHub refused the runner version in `IMAGE` | agent `REFUSED_HOURS` | 24 (0 = off) |
+
+## GitHub refuses the runner version
+
+GitHub stops serving old runner versions. Every new runner then fails with `Runner version vX is deprecated and cannot
+receive messages` and leaves a dead registration. The agent looks for that line in the journal, for the current `IMAGE`
+only. While it is there, `start` exits 13 and `status` reports `refused` and 0 free slots. The minter then mints no
+token and alerts once a day.
+
+Fix: set `IMAGE` in `agent.conf` to a newer digest. The stop ends at once, because the check looks only at that image.
+With an unchanged `IMAGE` the pool tries again after `REFUSED_HOURS`. If the journal cannot be read, the agent says so
+on stderr and does not stop.
+
+Install the agent and the minter together or in any order: an older agent does not send `refused`, an older minter
+gets exit 13 from `start`.
 
 ## Capacity report (runner router, phase 0)
 

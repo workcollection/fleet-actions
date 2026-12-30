@@ -9,6 +9,8 @@ PIDS=2048
 DISK_MAX_GB=12
 DISK_FREE_MIN_GB=30
 JOB_TIMEOUT_MIN=60
+# Start nothing for this many hours after GitHub refused the runner version in IMAGE; a new IMAGE clears it. 0 = off.
+REFUSED_HOURS=24
 IDLE_MAX_MIN=15
 LOAD_MAX=8
 # Start gate: load (load1 <= LOAD_MAX) or psi (the shared n4 rule, tools/n4-ci-gate). Rollback: GATE_POLICY=load.
