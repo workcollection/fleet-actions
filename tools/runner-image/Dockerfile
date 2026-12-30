@@ -4,11 +4,12 @@
 #   - the ephemeral signing pool (CT 118):    docker build -t pn-sign-runner:1 .
 # curl, jq and openssl are in the base. osslsigncode is built from source because Ubuntu
 # noble ships 2.8 and catboy-sign needs >= 2.13 (from 2.1.7 it gates below that).
-# Base = 2.338.1-ubuntu-noble: actions-runner 2.338.1, externals node24 24.22.1 (Node2Shell fix).
-ARG BASE=myoung34/github-runner@sha256:36782fe0e5994b301652408c32113a3562fabb1f0ead865ccc196d3e870f9109
-ARG RUNNER_VERSION=2.338.1
-ARG NODE_VERSION=24.22.1
-ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
+# Base = 2.339.1-ubuntu-noble: actions-runner 2.339.1, externals node24 24.24.0. GitHub refuses a runner some weeks after
+# newer releases (2.338.1 from 2027-01-04) and auto-update is off, so raise the three pins below in time.
+ARG BASE=myoung34/github-runner@sha256:756c0a39b4df358e976857e99e64dc114726c3603620332e1029753bc9cf556d
+ARG RUNNER_VERSION=2.339.1
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
 ARG OSSLSIGNCODE_VERSION=2.14
 ARG OSSLSIGNCODE_SHA256=0f033fd6069387d2e489fbd2187e62f624764eb8c2758ee94e3e793e5150b5c5
 # Keep equal to the pin in .github/workflows/security-scan.yml (sast), which skips its pip install on a match.
@@ -49,7 +50,7 @@ RUN apt-get purge -y --auto-remove nodejs libnode109 node-acorn \
  && rm /tmp/node.tar.xz \
  && ln -sf /usr/local/bin/node /usr/bin/node \
  && node --version | grep -qx "v${NODE_VERSION}"
-# There is no fixed Node 20 release, and the runner still ships externals/node20 20.20.2. Point
+# There is no fixed Node 20 release, and since 2.339 the runner ships none. Point
 # node20 at node24 so actions that declare `using: node20` run on the fixed 24.x. Auto-update is
 # off in the launchers (DISABLE_AUTO_UPDATE=true), so the runner never downloads node20 back.
 RUN cd /actions-runner/externals \
